@@ -24,6 +24,7 @@ Options:
   -o, --output-dir    directory where <name>.node is generated
       --target        Zig target, e.g. aarch64-macos or x86_64-windows
       --debug         compile without optimizations
+      --compress      build a self-extracting compressed .node addon
       --json          output machine-readable JSON lines
   -h, --help          show this help
   -v, --version       show the version
@@ -75,6 +76,9 @@ function parseArgs(argv: string[]): ParsedArgs {
     else if (token === '--json') json = true;
     else if (token === '--debug') {
       options.debug = true;
+      commandOption = true;
+    } else if (token === '--compress') {
+      options.compress = true;
       commandOption = true;
     } else if (token === '-C' || token === '--directory' || token === '-o' || token === '--output-dir' || token === '--target') {
       commandOption = true;

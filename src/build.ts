@@ -1,16 +1,18 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve } from 'node:path';
 import { loadProject, type ProjectConfig } from './project.js';
 import { createBuildDirectory, ensureZig, runZig } from './toolchain.js';
 import { resolveNodeApiHeaders } from './node-api-headers.js';
 import { hostImportsSource, readDefSymbols } from './windows-host.js';
 import { logger } from './logger.js';
+import { compressAddon } from './compress.js';
 
 export type BuildOptions = {
   directory: string;
   outputDir?: string;
   target?: string;
   debug?: boolean;
+  compress?: boolean;
 };
 
 function isCpp(source: string): boolean {
@@ -63,6 +65,7 @@ async function compile(config: ProjectConfig, options: BuildOptions, cleanOnly: 
       objects.push(object);
     }
 
+    let windowsHostObject: string | undefined;
     if (windowsTarget) {
       // Bind Node-API to whichever process loads the addon (node.exe, Electron, ...), not to NODE.EXE.
       const hostImports = join(temporaryDir, 'node-api-host.c');
@@ -70,18 +73,41 @@ async function compile(config: ProjectConfig, options: BuildOptions, cleanOnly: 
       await writeFile(hostImports, hostImportsSource(await readDefSymbols(headers.nodeApiDefPath)));
       await runZig(zig, ['cc', '-c', hostImports, '-o', object, ...commonFlags], options.directory);
       objects.push(object);
+      windowsHostObject = object;
     }
 
     const linker = hasCpp ? 'c++' : 'cc';
+    const rawOutput = options.compress ? join(temporaryDir, `${config.name}.raw.node`) : output;
     const args = [linker];
     if (isMacosTarget(options.target)) args.push('-shared', '-undefined', 'dynamic_lookup');
     else args.push('-shared');
-    args.push(...objects, '-o', output, ...config.linkerFlags);
+    args.push(...objects, '-o', rawOutput, ...config.linkerFlags);
     if (options.target) args.push('-target', options.target);
     if (!windowsTarget && !isMacosTarget(options.target)) args.push('-Xlinker', '--allow-shlib-undefined');
 
     await mkdir(dirname(output), { recursive: true });
     await runZig(zig, args, options.directory);
+    if (options.compress) {
+      const staging = await mkdtemp(join(outputDir, '.marmotta-'));
+      try {
+        const stagedOutput = join(staging, `${config.name}.node`);
+        await compressAddon({
+          zig,
+          cwd: options.directory,
+          temporaryDir,
+          addonName: config.name,
+          rawPath: rawOutput,
+          outputPath: stagedOutput,
+          target: options.target,
+          includeDir: headers.includeDir,
+          commonFlags,
+          windowsHostObject,
+        });
+        await rename(stagedOutput, output);
+      } finally {
+        await rm(staging, { recursive: true, force: true });
+      }
+    }
     logger.output(`Addon built: ${output}`);
   } finally {
     await rm(temporaryDir, { recursive: true, force: true });
